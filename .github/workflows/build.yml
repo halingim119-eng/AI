@@ -1,0 +1,97 @@
+name: Build and deploy Mori AI
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The workflow can build either a normal project folder or a ZIP
+      # uploaded anywhere in the repository, regardless of its folder name.
+      - name: Find and extract uploaded project ZIPs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/unpacked"
+          mapfile -d '' zips < <(find . -type f -iname '*.zip' -not -path './.git/*' -print0)
+          if [ "${#zips[@]}" -gt 0 ]; then
+            for archive in "${zips[@]}"; do
+              echo "Extracting: $archive"
+              target="$RUNNER_TEMP/unpacked/$(basename "${archive%.*}")"
+              mkdir -p "$target"
+              unzip -q "$archive" -d "$target"
+            done
+          else
+            echo "No ZIP found; searching the checked-out repository directly."
+          fi
+
+      - name: Locate app project
+        id: locate
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Prefer the extracted project, then fall back to a project already
+          # committed as a folder. Folder names do not matter.
+          ROOT="$RUNNER_TEMP/unpacked"
+          if [ ! -d "$ROOT" ] || ! find "$ROOT" -name package.json -type f -print -quit | grep -q .; then
+            ROOT="$GITHUB_WORKSPACE"
+          fi
+          PACKAGE="$(find "$ROOT" -type f -name package.json -not -path '*/node_modules/*' -print -quit)"
+          if [ -z "$PACKAGE" ]; then
+            echo "::error::No package.json found. Upload the Mori AI project ZIP or its extracted files."
+            exit 1
+          fi
+          APP_DIR="$(dirname "$PACKAGE")"
+          if [ ! -f "$APP_DIR/index.html" ]; then
+            echo "::error::Found package.json but no index.html beside it."
+            exit 1
+          fi
+          echo "app_dir=$APP_DIR" >> "$GITHUB_OUTPUT"
+          echo "Found app at: $APP_DIR"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: |
+            ${{ steps.locate.outputs.app_dir }}/package-lock.json
+
+      - name: Install dependencies
+        working-directory: ${{ steps.locate.outputs.app_dir }}
+        run: npm install
+
+      - name: Build app
+        working-directory: ${{ steps.locate.outputs.app_dir }}
+        run: npm run build
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ${{ steps.locate.outputs.app_dir }}/dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
