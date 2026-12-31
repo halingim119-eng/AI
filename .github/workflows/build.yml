@@ -1,106 +1,109 @@
 name: Build Mori AI Android APK
 
 on:
-  push:
-    branches:
-      - main
-      - master
-  workflow_dispatch:
+push:
+branches:
+- main
+- master
+workflow_dispatch:
 
 permissions:
-  contents: read
+contents: read
 
 concurrency:
-  group: mori-ai-apk
-  cancel-in-progress: true
+group: mori-ai-apk
+cancel-in-progress: true
 
 jobs:
-  build-apk:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
+build-apk:
+runs-on: ubuntu-latest
 
-      - name: Find and extract project ZIP (if present)
-        id: locate
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/mori-unpacked"
+steps:
+  - name: Checkout repository
+    uses: actions/checkout@v5
 
-          ZIP_FILE="$(find "$GITHUB_WORKSPACE" -type f -name '*.zip' -not -path '*/.git/*' -print -quit || true)"
-          if [ -n "$ZIP_FILE" ]; then
-            echo "Extracting: $ZIP_FILE"
-            unzip -oq "$ZIP_FILE" -d "$RUNNER_TEMP/mori-unpacked"
-            SEARCH_ROOT="$RUNNER_TEMP/mori-unpacked"
-          else
-            SEARCH_ROOT="$GITHUB_WORKSPACE"
-          fi
+  - name: Find and extract project ZIP
+    id: locate
+    shell: bash
+    run: |
+      set -euo pipefail
+      mkdir -p "$RUNNER_TEMP/mori-unpacked"
 
-          PACKAGE_FILE="$(find "$SEARCH_ROOT" -type f -name package.json -not -path '*/node_modules/*' -print -quit || true)"
-          if [ -z "$PACKAGE_FILE" ]; then
-            echo "::error::package.json not found. Upload the Mori AI project ZIP or project files."
-            exit 1
-          fi
+      ZIP_FILE="$(find "$GITHUB_WORKSPACE" -type f -name '*.zip' -not -path '*/.git/*' -print -quit || true)"
 
-          APP_DIR="$(dirname "$PACKAGE_FILE")"
-          if [ ! -f "$APP_DIR/index.html" ]; then
-            echo "::error::index.html not found beside package.json."
-            exit 1
-          fi
+      if [ -n "$ZIP_FILE" ]; then
+        unzip -oq "$ZIP_FILE" -d "$RUNNER_TEMP/mori-unpacked"
+        SEARCH_ROOT="$RUNNER_TEMP/mori-unpacked"
+      else
+        SEARCH_ROOT="$GITHUB_WORKSPACE"
+      fi
 
-          echo "app_dir=$APP_DIR" >> "$GITHUB_OUTPUT"
-          echo "Using project: $APP_DIR"
+      PACKAGE_FILE="$(find "$SEARCH_ROOT" -type f -name package.json -not -path '*/node_modules/*' -print -quit || true)"
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version: 24
+      if [ -z "$PACKAGE_FILE" ]; then
+        echo "::error::package.json not found."
+        exit 1
+      fi
 
-      - name: Set up Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
+      APP_DIR="$(dirname "$PACKAGE_FILE")"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      if [ ! -f "$APP_DIR/index.html" ]; then
+        echo "::error::index.html not found."
+        exit 1
+      fi
 
-      - name: Install web dependencies and Capacitor
-        working-directory: ${{ steps.locate.outputs.app_dir }}
-        run: |
-          npm install
-          npm install --no-save @capacitor/core@6.2.1 @capacitor/cli@6.2.1 @capacitor/android@6.2.1
+      echo "app_dir=$APP_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Build web app
-        working-directory: ${{ steps.locate.outputs.app_dir }}
-        run: npm run build
+  - name: Set up Node.js
+    uses: actions/setup-node@v5
+    with:
+      node-version: 24
 
-      - name: Configure Capacitor Android app
-        working-directory: ${{ steps.locate.outputs.app_dir }}
-        shell: bash
-        run: |
-          cat > capacitor.config.json <<'EOF'
-          {
-            "appId": "com.mori.ai",
-            "appName": "Mori AI",
-            "webDir": "dist",
-            "bundledWebRuntime": false
-          }
-          EOF
-          npx cap add android
-          npx cap sync android
+  - name: Set up Java
+    uses: actions/setup-java@v5
+    with:
+      distribution: temurin
+      java-version: '17'
 
-      - name: Build installable debug APK
-        working-directory: ${{ steps.locate.outputs.app_dir }}/android
-        run: |
-          chmod +x ./gradlew
-          ./gradlew assembleDebug
+  - name: Set up Android SDK
+    uses: android-actions/setup-android@v4
 
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: Mori-AI-Android-APK
-          path: ${{ steps.locate.outputs.app_dir }}/android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+  - name: Install web dependencies and Capacitor
+    working-directory: ${{ steps.locate.outputs.app_dir }}
+    run: |
+      npm install
+      npm install --no-save @capacitor/core@6.2.1 @capacitor/cli@6.2.1 @capacitor/android@6.2.1
+
+  - name: Build web app
+    working-directory: ${{ steps.locate.outputs.app_dir }}
+    run: npm run build
+
+  - name: Configure Capacitor Android app
+    working-directory: ${{ steps.locate.outputs.app_dir }}
+    shell: bash
+    run: |
+      cat > capacitor.config.json <<'EOF'
+      {
+        "appId": "com.mori.ai",
+        "appName": "Mori AI",
+        "webDir": "dist",
+        "bundledWebRuntime": false
+      }
+      EOF
+
+      npx cap add android
+      npx cap sync android
+
+  - name: Build installable debug APK
+    working-directory: ${{ steps.locate.outputs.app_dir }}/android
+    run: |
+      chmod +x ./gradlew
+      ./gradlew assembleDebug
+
+  - name: Upload APK
+    uses: actions/upload-artifact@v4
+    with:
+      name: Mori-AI-Android-APK
+      path: ${{ steps.locate.outputs.app_dir }}/android/app/build/outputs/apk/debug/app-debug.apk
+      if-no-files-found: error
+      retention-days: 14
