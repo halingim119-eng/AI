@@ -1,4 +1,4 @@
-name: Build and Deploy Mori AI
+name: Build Mori AI Android APK
 
 on:
   push:
@@ -9,21 +9,19 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
-  group: github-pages
+  group: mori-ai-apk
   cancel-in-progress: true
 
 jobs:
-  build:
+  build-apk:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Find and extract uploaded ZIP
+      - name: Find and extract project ZIP (if present)
         id: locate
         shell: bash
         run: |
@@ -32,65 +30,77 @@ jobs:
 
           ZIP_FILE="$(find "$GITHUB_WORKSPACE" -type f -name '*.zip' -not -path '*/.git/*' -print -quit || true)"
           if [ -n "$ZIP_FILE" ]; then
-            echo "ZIP found: $ZIP_FILE"
+            echo "Extracting: $ZIP_FILE"
             unzip -oq "$ZIP_FILE" -d "$RUNNER_TEMP/mori-unpacked"
             SEARCH_ROOT="$RUNNER_TEMP/mori-unpacked"
           else
-            echo "No ZIP found; checking repository files directly."
             SEARCH_ROOT="$GITHUB_WORKSPACE"
           fi
 
           PACKAGE_FILE="$(find "$SEARCH_ROOT" -type f -name package.json -not -path '*/node_modules/*' -print -quit || true)"
           if [ -z "$PACKAGE_FILE" ]; then
-            echo "::error::package.json was not found. Upload the project ZIP to the repository."
+            echo "::error::package.json not found. Upload the Mori AI project ZIP or project files."
             exit 1
           fi
 
           APP_DIR="$(dirname "$PACKAGE_FILE")"
           if [ ! -f "$APP_DIR/index.html" ]; then
-            echo "::error::index.html was not found beside package.json in $APP_DIR"
+            echo "::error::index.html not found beside package.json."
             exit 1
           fi
 
           echo "app_dir=$APP_DIR" >> "$GITHUB_OUTPUT"
-          echo "Project directory: $APP_DIR"
+          echo "Using project: $APP_DIR"
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      - name: Install dependencies
-        working-directory: ${{ steps.locate.outputs.app_dir }}
-        run: npm install
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
 
-      - name: Build app
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install web dependencies and Capacitor
+        working-directory: ${{ steps.locate.outputs.app_dir }}
+        run: |
+          npm install
+          npm install --no-save @capacitor/core@6.2.1 @capacitor/cli@6.2.1 @capacitor/android@6.2.1
+
+      - name: Build web app
         working-directory: ${{ steps.locate.outputs.app_dir }}
         run: npm run build
 
-      - name: Check build output
+      - name: Configure Capacitor Android app
+        working-directory: ${{ steps.locate.outputs.app_dir }}
         shell: bash
         run: |
-          if [ ! -d "${{ steps.locate.outputs.app_dir }}/dist" ]; then
-            echo "::error::Build completed but the dist folder was not created."
-            exit 1
-          fi
+          cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.mori.ai",
+            "appName": "Mori AI",
+            "webDir": "dist",
+            "bundledWebRuntime": false
+          }
+          EOF
+          npx cap add android
+          npx cap sync android
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+      - name: Build installable debug APK
+        working-directory: ${{ steps.locate.outputs.app_dir }}/android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug
 
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
         with:
-          path: ${{ steps.locate.outputs.app_dir }}/dist
-
-  deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          name: Mori-AI-Android-APK
+          path: ${{ steps.locate.outputs.app_dir }}/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
